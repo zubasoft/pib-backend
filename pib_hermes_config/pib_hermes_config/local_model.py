@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Iterable, Iterator, Optional
 from urllib.request import Request, urlopen
 
@@ -112,6 +113,11 @@ def _chat_timeout() -> float:
         return 120.0
 
 
+def chat_timeout() -> float:
+    """Public read of the per-request timeout, shared by the tool loop."""
+    return _chat_timeout()
+
+
 def _chat_messages(
     system: str, history: Iterable[tuple[str, bool]], user_text: str
 ) -> list[dict[str, str]]:
@@ -149,6 +155,23 @@ def _reply_text(payload: object) -> str:
     return content
 
 
+def strip_reasoning(text: str) -> str:
+    """Answer text without a thinking model's reasoning blocks.
+
+    A model that runs with thinking enabled can inline its chain of thought
+    wrapped in ``<think ...>...</think>`` blocks, and an interrupted block can
+    arrive unterminated. The spoken reply is neither; both are removed. A
+    reply without think blocks is passed through unchanged.
+    """
+    if not isinstance(text, str) or "<think" not in text.lower():
+        return text
+    cleaned = re.sub(
+        r"<think[^>]*>.*?</think\s*>", "", text, flags=re.DOTALL | re.IGNORECASE
+    )
+    cleaned = re.sub(r"<think[^>]*>.*\Z", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    return cleaned.strip()
+
+
 def iter_reply(
     system: str,
     history: Iterable[tuple[str, bool]],
@@ -165,6 +188,9 @@ def iter_reply(
             "model": API_NAME,
             "messages": _chat_messages(system, history, user_text),
             "stream": False,
+            # Ollama's switch against inline chain-of-thought. Servers that
+            # do not know the field ignore it; strip_reasoning is the net.
+            "think": False,
         }
     ).encode("utf-8")
     request = Request(
@@ -177,4 +203,7 @@ def iter_reply(
     limit = _chat_timeout() if timeout is None else timeout
     with open_fn(request, timeout=limit) as response:
         payload = json.loads(response.read().decode("utf-8"))
-    yield _reply_text(payload)
+    spoken = strip_reasoning(_reply_text(payload))
+    if not spoken.strip():
+        raise RuntimeError("local model returned only reasoning, no answer")
+    yield spoken

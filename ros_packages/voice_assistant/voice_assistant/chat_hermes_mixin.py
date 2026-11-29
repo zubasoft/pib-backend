@@ -873,6 +873,68 @@ class ChatHermesMixin:
                     tool_calling=tool_calling,
                     goal_handle=goal_handle,
                 )
+            elif (
+                local_model
+                and _chat().local_tool_loop.local_tool_loop_enabled()
+                and tool_calling
+            ):
+                # Fork extension (local-ai): tools on the on-device model's
+                # OpenAI-compatible endpoint. PIB_LOCAL_TOOL_LOOP=1 opts in;
+                # an install that sets nothing runs the plain completion
+                # below, exactly as upstream.
+                turn_path = "the local tool loop"
+                system_prompt = direct_system_prompt(
+                    personality.description,
+                    images_shown=True,
+                    robot_context=self._robot_context(),
+                    code_generation=generate_code,
+                )
+                system_prompt = plan.for_direct(system_prompt)
+                with self.voice_assistant_client_lock:
+                    (
+                        successful,
+                        chat_messages,
+                    ) = _chat().voice_assistant_client.get_chat_history(
+                        chat_id, self.history_length
+                    )
+                if not successful:
+                    self.get_logger().error(
+                        f"chat with id'{chat_id}' does not exist..."
+                    )
+                    goal_handle.abort()
+                    return _chat().Chat.Result()
+                message_history = [
+                    (message.content, message.is_user) for message in chat_messages
+                ]
+                allow_image = _chat().local_tool_loop.local_images_enabled()
+                self.get_logger().info(
+                    f"local tool loop chat={chat_id} "
+                    f"model={_chat().LOCAL_MODEL_API_NAME} images={allow_image}"
+                )
+                direct_turn_meta = {
+                    "started": _chat().time.monotonic(),
+                    "tool_rounds": 0,
+                }
+                self._turn_direct_tool_rounds = 0
+
+                def count_local_tool_round() -> None:
+                    direct_turn_meta["tool_rounds"] += 1
+                    self._turn_direct_tool_rounds = direct_turn_meta["tool_rounds"]
+
+                tokens = _chat().local_tool_loop.run_local_turn(
+                    system_prompt=system_prompt,
+                    user_text=content,
+                    history=message_history,
+                    tool_calling=tool_calling,
+                    allow_image=allow_image,
+                    on_tool_call=self._record_tool_finished,
+                    on_tool_start=self._record_tool_started,
+                    on_tool_image=self._record_tool_image,
+                    on_tool_round=count_local_tool_round,
+                    session=self._direct_session(personality),
+                    # Identity edits (description/SOUL) must replace the frozen prompt.
+                    session_identity=self._direct_identity_fingerprint(personality),
+                )
             elif local_model:
                 turn_path = "the on-device model"
                 system_prompt = direct_system_prompt(

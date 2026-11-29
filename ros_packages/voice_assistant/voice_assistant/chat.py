@@ -56,7 +56,12 @@ from provider_registry import (
     provider_name_for,
 )
 from public_api_client import hermes_agent_client, public_voice_client
-from voice_assistant import direct_tool_loop, pib_cloud_stream, robot_context
+from voice_assistant import (
+    direct_tool_loop,
+    local_tool_loop,
+    pib_cloud_stream,
+    robot_context,
+)
 from voice_assistant.direct_session import DirectSession
 from voice_assistant.degraded_chat import (
     MODE_UNLOCKED,
